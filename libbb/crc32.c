@@ -22,21 +22,21 @@
 
 #ifndef USE_CRC32_X86_ASM
 # if __BYTE_ORDER == __BIG_ENDIAN
-#  warning "USE_CRC32_X86_ASM is incompatible with BIG_ENDIAN"
-#  define USE_CRC32_X86_ASM 0
+# warning "USE_CRC32_X86_ASM is incompatible with BIG_ENDIAN"
+# define USE_CRC32_X86_ASM 0
 # else
-#  define USE_CRC32_X86_ASM 0 /* 1, for testing */
-#  endif
+# define USE_CRC32_X86_ASM 0 /* 1, for testing */
+# endif
 #endif
 
 #if USE_CRC32_X86_ASM
-# undef   ENABLE_CRC32_4BYTES
-# define  ENABLE_CRC32_4BYTES 0
+# undef  ENABLE_CRC32_4BYTES
+# define ENABLE_CRC32_4BYTES 0
 #else
 # ifdef  CONFIG_FEATURE_CRC32_4BYTES
-#  define ENABLE_CRC32_4BYTES 1
+# define ENABLE_CRC32_4BYTES 1
 # else
-#  define ENABLE_CRC32_4BYTES 0
+# define ENABLE_CRC32_4BYTES 0
 # endif
 #endif
 
@@ -44,7 +44,7 @@
 // Source for the table:
 // https://raw.githubusercontent.com/stbrumme/crc32/refs/heads/master/Crc32.cpp
 //
-# include "crc32_table.h"
+#include "crc32_table.h"
 uint32_t *global_crc32_table ALIGN_PTR = (uint32_t *)crc32_lookup_table[0];
 #else
 uint32_t *global_crc32_table ALIGN_PTR = NULL;
@@ -212,6 +212,23 @@ uint32_t crc32_ref_asm(uint32_t crc, const uint8_t *data, uint64_t len)
 }
 #endif
 
+
+static ALWAYS_INLINE
+uint32_t crc32_block_endian0_byte(uint32_t val, const void *buf, unsigned len)
+{
+	if (len)
+	{
+	    const uint8_t *curc = (const uint8_t *)buf;
+	    uint8_t *endc = (uint8_t *)buf + len;
+	    while (curc != endc)
+	        val = global_crc32_table[(uint8_t)val
+	            ^ *(uint8_t*)curc++] ^ (val >> 8);
+	}
+	return val;
+}
+
+#define ptr32rem(_p) ((size_t)4-(((size_t)_p) & 3)?:4)
+
 FAST_FUNC
 uint32_t crc32_block_endian0(uint32_t val, const void *buf,
 	unsigned len, uint32_t *table UNUSED_PARAM)
@@ -219,36 +236,36 @@ uint32_t crc32_block_endian0(uint32_t val, const void *buf,
 #if USE_CRC32_X86_ASM
 	val = crc32_ref_asm(val, buf, len);
 #else
-	const uint8_t *cur = buf;
 	#if ENABLE_CRC32_4BYTES // compute CRC32 by slicing-by-4 algorithm
-	const uint8_t *cur = buf;
-	while (len >= 4) // process four bytes each cycle
+	#if !defined(__x86_64__) && !defined(__i386__)
+	size_t shift = ptr32rem(buf);
+	val  = crc32_block_endian0_byte(val, buf, shift);
+	buf  = (uintptr_t)buf + shift;
+	len -= shift;
+	#endif
+	const uint32_t *cur = (const uint32_t *)buf;
+	const uint32_t *end = cur + (len >> 2);
+	while (end != cur) // process four bytes each cycle
 	{
-	    uint32_t one;
-	    // unaligned reading is demanded on little endian CPUs
-	    __builtin_memcpy(&one, cur, sizeof(one));
-	    cur += 4;
-	    len -= 4;
 	    #if __BYTE_ORDER == __BIG_ENDIAN
-	    one ^= swap(val);
+	    uint32_t one = *cur++ ^ swap(val);
 	    val = crc32_lookup_table[0][(uint8_t) one     ] ^
 	          crc32_lookup_table[1][(uint8_t)(one>> 8)] ^
 	          crc32_lookup_table[2][(uint8_t)(one>>16)] ^
 	          crc32_lookup_table[3][(uint8_t)(one>>24)];
 	    #else
-	    one ^= val;
+	    uint32_t one = *cur++ ^      val;
 	    val = crc32_lookup_table[0][(uint8_t)(one>>24)] ^
 	          crc32_lookup_table[1][(uint8_t)(one>>16)] ^
 	          crc32_lookup_table[2][(uint8_t)(one>> 8)] ^
 	          crc32_lookup_table[3][(uint8_t) one     ];
 	    #endif
-	} // possibly 1 to 3 bytes remain, fallback
+	}
+	len &= 3; // possibly 1 to 3 bytes remain, fallback
 	#else
 	# define cur buf
 	#endif
-	while (len--)
-	    val = global_crc32_table[(uint8_t)val
-			^ *(uint8_t *)cur++] ^ (val >> 8);
+	val = crc32_block_endian0_byte(val, cur, len);
 #endif
 	return val;
 }
