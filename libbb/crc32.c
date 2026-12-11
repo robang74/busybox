@@ -22,27 +22,21 @@
 
 #ifndef USE_CRC32_X86_ASM
 # if __BYTE_ORDER == __BIG_ENDIAN
-# warning "USE_CRC32_X86_ASM is incompatible with BIG_ENDIAN"
-# define USE_CRC32_X86_ASM 0
+#  warning "USE_CRC32_X86_ASM is incompatible with BIG_ENDIAN"
+#  define USE_CRC32_X86_ASM 0
 # else
-# define USE_CRC32_X86_ASM 0 /* 1, for testing */
-# endif
+#  define USE_CRC32_X86_ASM 0 /* 1, for testing */
+#  endif
 #endif
 
 #if USE_CRC32_X86_ASM
-#undef  ENABLE_CRC32_4BYTES
-#define ENABLE_CRC32_4BYTES 0
-#endif
-
-#if !USE_CRC32_X86_ASM && defined(__x86_64__) && defined(__SSE4_2__) ///////////////////////
-#include <nmmintrin.h>
-# undef  ENABLE_CRC32_4BYTES
-# define ENABLE_CRC32_4BYTES 0
+# undef   ENABLE_CRC32_4BYTES
+# define  ENABLE_CRC32_4BYTES 0
 #else
 # ifdef  CONFIG_FEATURE_CRC32_4BYTES
-# define ENABLE_CRC32_4BYTES 1
+#  define ENABLE_CRC32_4BYTES 1
 # else
-# define ENABLE_CRC32_4BYTES 0
+#  define ENABLE_CRC32_4BYTES 0
 # endif
 #endif
 
@@ -50,7 +44,7 @@
 // Source for the table:
 // https://raw.githubusercontent.com/stbrumme/crc32/refs/heads/master/Crc32.cpp
 //
-#include "crc32_table.h"
+# include "crc32_table.h"
 uint32_t *global_crc32_table ALIGN_PTR = (uint32_t *)crc32_lookup_table[0];
 #else
 uint32_t *global_crc32_table ALIGN_PTR = NULL;
@@ -143,42 +137,6 @@ uint32_t crc32_block_endian1(uint32_t val, const void *buf, unsigned len, uint32
 	return val;
 }
 
-#if defined(__x86_64__) && defined(__SSE4_2__) /////////////////////////////////////////////
-#include <nmmintrin.h>
-
-FAST_FUNC
-uint32_t* global_crc32_new_table_le(void) { return NULL; }
-
-FAST_FUNC
-uint32_t crc32_block_endian0(uint32_t crc, const void *data, unsigned len,
-	    uint32_t *table UNUSED_PARAM)
-{
-	const uint8_t *p = data;
-	crc = ~crc;
-
-	/* Align to 8 bytes */
-	while (len && ((uintptr_t)p & 7)) {
-	    crc = _mm_crc32_u8(crc, *p++);
-	    len--;
-	}
-
-	/* 8-byte chunks */
-	const uint64_t *q = (const uint64_t *)p;
-	while (len >= 8) {
-	    crc = _mm_crc32_u64(crc, *q++);
-	    len -= 8;
-	}
-
-	/* Tail */
-	p = (const uint8_t *)q;
-	while (len--)
-	    crc = _mm_crc32_u8(crc, *p++);
-
-	return ~crc;
-}
-
-#else //////////////////////////////////////////////////////////////////////////////////////
-
 static ALWAYS_INLINE
 uint32_t* crc32_new_table_le(void)
 {
@@ -261,21 +219,24 @@ uint32_t crc32_block_endian0(uint32_t val, const void *buf,
 #if USE_CRC32_X86_ASM
 	val = crc32_ref_asm(val, buf, len);
 #else
+	const uint8_t *cur = buf;
 	#if ENABLE_CRC32_4BYTES // compute CRC32 by slicing-by-4 algorithm
-	const uint32_t *cur = (const uint32_t *)buf;
-	const uint32_t *end = cur + (len >> 2);
-
-	// process four bytes each cycle
-	while (end != cur)
+	const uint8_t *cur = buf;
+	while (len >= 4) // process four bytes each cycle
 	{
+	    uint32_t one;
+	    // unaligned reading is demanded on little endian CPUs
+	    __builtin_memcpy(&one, cur, sizeof(one));
+	    cur += 4;
+	    len -= 4;
 	    #if __BYTE_ORDER == __BIG_ENDIAN
-	    uint32_t one = *cur++ ^ swap(val);
+	    one ^= swap(val);
 	    val = crc32_lookup_table[0][(uint8_t) one     ] ^
 	          crc32_lookup_table[1][(uint8_t)(one>> 8)] ^
 	          crc32_lookup_table[2][(uint8_t)(one>>16)] ^
 	          crc32_lookup_table[3][(uint8_t)(one>>24)];
 	    #else
-	    uint32_t one = *cur++ ^      val;
+	    one ^= val;
 	    val = crc32_lookup_table[0][(uint8_t)(one>>24)] ^
 	          crc32_lookup_table[1][(uint8_t)(one>>16)] ^
 	          crc32_lookup_table[2][(uint8_t)(one>> 8)] ^
@@ -283,19 +244,11 @@ uint32_t crc32_block_endian0(uint32_t val, const void *buf,
 	    #endif
 	} // possibly 1 to 3 bytes remain, fallback
 	#else
-	#define cur buf
+	# define cur buf
 	#endif
-	{
-	    const uint8_t *curc = (const uint8_t *) cur;
-	    uint8_t *endc = (uint8_t *)buf + len;
-	    while (curc != endc)
-	      val = global_crc32_table[(uint8_t)val
-	                       ^ *(uint8_t*)curc++] ^ (val >> 8);
-	}
+	while (len--)
+	    val = global_crc32_table[(uint8_t)val
+			^ *(uint8_t *)cur++] ^ (val >> 8);
 #endif
 	return val;
 }
-
-
-#endif /////////////////////////////////////////////////////////////////////////////////////
-
